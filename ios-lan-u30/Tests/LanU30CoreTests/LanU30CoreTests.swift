@@ -98,6 +98,40 @@ final class LanU30CoreTests: XCTestCase {
             .notHealthDocument)
     }
 
+    func testLocalPairingDoesNotLeaveTheDevice() {
+        XCTAssertFalse(RelayPolicy.enabledByDefault)
+        XCTAssertFalse(RelayPolicy.allowsUnsolicitedHost("relay.example"))
+        XCTAssertTrue(RelayPolicy.allowsUnsolicitedHost(U30USBPreset.host))
+        let secret = [UInt8](repeating: 7, count: 32)
+        let registration = try! PairingProtocol.localRegistration(secret: secret).get()
+        let object = try! JSONSerialization.jsonObject(with: registration) as! [String: Any]
+        XCTAssertEqual(object["local_mode"] as? Bool, true)
+        XCTAssertEqual(object["cloud_enabled"] as? Bool, false)
+        XCTAssertNil(object["relay_url"])
+        XCTAssertNil(object["device_secret"])
+        let url = try! PairingProtocol.endpoint(hostText: U30USBPreset.host, portText: U30USBPreset.pairingPort, path: PairingProtocol.infoPath).get()
+        XCTAssertEqual(url.host, "192.168.78.1")
+        XCTAssertEqual(url.port, 8580)
+        XCTAssertEqual(url.path, "/pair/v1/info")
+        XCTAssertFalse(PairingProtocol.acceptCode("12"))
+        XCTAssertTrue(PairingProtocol.acceptCode("123456"))
+    }
+
+    func testRouteProofAndDuoLayout() {
+        let secret = [UInt8](repeating: UInt8(ascii: "k"), count: 32)
+        let canonical = "AIRSIM-DIRECT1\nsession\nclient-key\nagent-1\n8581\n8582"
+        let proof = Base64URL.encode(HMACSHA256.authenticate(key: secret, message: [UInt8](canonical.utf8)))
+        XCTAssertTrue(PairingProtocol.verifyRoute(
+            proof: proof, secret: secret, sessionID: "session", clientPublicKey: "client-key",
+            agentID: "agent-1", controlPort: 8581, pcmPort: 8582))
+        XCTAssertFalse(PairingProtocol.verifyRoute(
+            proof: proof, secret: secret, sessionID: "session", clientPublicKey: "client-key",
+            agentID: "agent-1", controlPort: 1, pcmPort: 8582))
+        XCTAssertEqual(DuoLayout.mode(containerWidth: 844, horizontalRegular: true, accessibilityText: false), .split)
+        XCTAssertEqual(DuoLayout.mode(containerWidth: 390, horizontalRegular: false, accessibilityText: false), .stacked)
+        XCTAssertEqual(DuoLayout.mode(containerWidth: 900, horizontalRegular: true, accessibilityText: true), .stacked)
+    }
+
     private func tryHost(_ text: String) -> Bool {
         if case .success = PrivateIPv4.parse(text) { return true }
         return false

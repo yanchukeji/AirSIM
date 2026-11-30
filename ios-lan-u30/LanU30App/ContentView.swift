@@ -12,156 +12,252 @@ struct LanU30App: App {
 
 struct ContentView: View {
     @State private var host = ""
-    @State private var port = ""
-    @State private var secret = ""
+    @State private var pairPort = ""
+    @State private var controlPort = ""
+    @State private var pcmPort = ""
+    @State private var code = ""
     @State private var keepAddress = false
-    @State private var keepSecret = false
-    @State private var message = "尚未查询。只会对你填写的局域网地址发送一次 GET /v1/health。"
+    @State private var message = "尚未连接。填写地址后才会访问局域网。中继保持关闭。"
     @State private var snapshot: HealthSnapshot?
     @State private var busy = false
+    @State private var pairedSecret: String = ""
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     private let defaults = UserDefaults.standard
     private let keychain = KeychainSecretStore(service: Bundle.main.bundleIdentifier ?? "local.placeholder.lanu30")
+    private let http = LocalHTTP()
 
     var body: some View {
-        NavigationStack {
-            Form {
-                Section {
-                    Text("这是独立的局域网健康检查，不是 AirSIM 官方客户端，也不管理原厂网页或 UFI-TOOLS。配对密钥只留在本机钥匙串，请求里只发送签名，不发送密钥原文，也不访问中继、GitHub 或 Notion。")
-                        .font(.footnote)
+        GeometryReader { proxy in
+            let split = DuoLayout.mode(
+                containerWidth: proxy.size.width,
+                horizontalRegular: proxy.size.width >= 700,
+                accessibilityText: dynamicTypeSize.isAccessibilitySize
+            )
+            if split == .split {
+                HStack(alignment: .top, spacing: 0) {
+                    form.frame(maxWidth: 420)
+                    Divider()
+                    result.frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
-                Section("局域网设备") {
-                    TextField("IPv4，例如 192.168.1.20", text: $host)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        .keyboardType(.numbersAndPunctuation)
-                    TextField("控制端口，由你填写", text: $port)
-                        .keyboardType(.numberPad)
-                    SecureField("配对密钥，至少 32 字节，无默认值", text: $secret)
-                    Toggle("在本机记住地址和端口", isOn: $keepAddress)
-                    Toggle("把密钥存入钥匙串", isOn: $keepSecret)
-                }
-                if stockPortWarning {
-                    Section {
-                        Text("2333、8080、8443 是这台设备上已经观察到的原厂或 UFI 端口。本应用没有这些服务的已证实管理接口，不会登录。若仍填写，只会请求 /v1/health，不能把它当成原厂后台。")
-                            .font(.footnote)
-                    }
-                }
-                Section {
-                    Button(busy ? "正在查询" : "读取健康状态") { Task { await query() } }
-                        .disabled(busy)
-                    Button("删除钥匙串中的密钥", role: .destructive) {
-                        keychain.delete()
-                        secret = ""
-                        keepSecret = false
-                        message = "已删除本应用保存在钥匙串中的密钥。"
-                        snapshot = nil
-                    }
-                }
-                Section("结果") {
-                    Text(message)
-                    if let snapshot {
-                        LabeledContent("传输", value: snapshot.transport)
-                        LabeledContent("网关类型", value: snapshot.agentKind)
-                        LabeledContent("设备名", value: snapshot.deviceName)
-                        LabeledContent("厂商", value: snapshot.manufacturer)
-                        LabeledContent("型号", value: snapshot.model)
-                        if let percent = snapshot.batteryPercent {
-                            LabeledContent("电量", value: "\(percent)%")
-                        }
-                        if let charging = snapshot.batteryCharging {
-                            LabeledContent("充电", value: charging ? "是" : "否")
-                        }
-                        Text("电话号码、SIM 和身份原文已从界面丢弃。身份证明通过只说明对端持有同一把配对密钥。")
-                            .font(.footnote)
-                    }
-                }
-                Section("说明") {
-                    Text("本地控制使用明文 HTTP，因为仓库中的 VoWLAN 网关就是用 HMAC 签名的 HTTP，而不是 TLS。系统只放行本地网络，公网地址会被拒绝。")
-                    Text("云端没有签名，也没有连接你的 U30。源码不能证明别人发布的 IPA 与这份代码相同。请在自己的 Mac 上修改 Bundle ID 并签名后再决定是否安装。")
-                    Text("Required Notice: Copyright 2026 AirSIM contributors. AirSIM is licensed under the PolyForm Noncommercial License 1.0.0. Commercial use requires separate written permission from the copyright holder.")
-                        .font(.caption2)
-                    Text("AirSIM 名称、标志和发布通道不表示本构建获得原项目认可。")
-                        .font(.caption2)
+            } else {
+                ScrollView {
+                    form
+                    result
                 }
             }
-            .navigationTitle("本机 U30")
-            .onAppear(perform: loadSaved)
         }
     }
 
-    private var stockPortWarning: Bool {
-        ["2333", "8080", "8443"].contains(port.trimmingCharacters(in: .whitespaces))
+    private var form: some View {
+        Form {
+            Section {
+                Text("本机 U30 只连接你确认过的局域网地址。默认不访问中继、更新服务器或反馈服务。宽窗口分成地址和结果两栏，这是本仓库对 iPhone Duo 的窗口适配，不按机型名切换。")
+                    .font(.footnote)
+            }
+            Section("这台 U30") {
+                Button("填入 USB 地址与 R23 端口") { applyPreset() }
+                    .frame(minHeight: 44)
+                TextField("IPv4", text: $host)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .keyboardType(.numbersAndPunctuation)
+                TextField("配对端口", text: $pairPort).keyboardType(.numberPad)
+                TextField("控制端口", text: $controlPort).keyboardType(.numberPad)
+                TextField("音频端口，仅保存", text: $pcmPort).keyboardType(.numberPad)
+                TextField("设备上显示的六位码", text: $code).keyboardType(.numberPad)
+                Toggle("记住地址和端口", isOn: $keepAddress)
+            }
+            Section {
+                Button(busy ? "正在连接" : "读取配对窗口并配对") { Task { await pair() } }
+                    .disabled(busy)
+                    .frame(minHeight: 44)
+                Button("用已保存密钥读取健康状态") { Task { await health() } }
+                    .disabled(busy)
+                    .frame(minHeight: 44)
+                Button("删除钥匙串密钥", role: .destructive) {
+                    keychain.delete()
+                    pairedSecret = ""
+                    snapshot = nil
+                    message = "已删除钥匙串中的配对密钥。"
+                }
+                .frame(minHeight: 44)
+            }
+        }
+        .onAppear(perform: loadSaved)
+    }
+
+    private var result: some View {
+        Form {
+            Section("结果") {
+                Text(message)
+                if let snapshot {
+                    LabeledContent("传输", value: snapshot.transport)
+                    LabeledContent("网关类型", value: snapshot.agentKind)
+                    LabeledContent("设备名", value: snapshot.deviceName)
+                    LabeledContent("厂商", value: snapshot.manufacturer)
+                    LabeledContent("型号", value: snapshot.model)
+                    if let percent = snapshot.batteryPercent {
+                        LabeledContent("电量", value: "\(percent)%")
+                    }
+                }
+                Text("电话号码和 SIM 不进入界面。控制使用明文 HTTP，因为设备网关的认证是 HMAC，不是 TLS。系统只放行本地网络。")
+                    .font(.footnote)
+            }
+            Section("说明") {
+                Text("中继默认关闭，本构建没有中继开关。配对注册只包含 local_mode 和本机生成的密钥。")
+                Text("Required Notice: Copyright 2026 AirSIM contributors. AirSIM is licensed under the PolyForm Noncommercial License 1.0.0. Commercial use requires separate written permission from the copyright holder.")
+                    .font(.caption2)
+                Text("显示名不是官方客户端。云端没有签名，源码不能证明别人的 IPA 与此相同。")
+                    .font(.caption2)
+            }
+        }
+    }
+
+    private func applyPreset() {
+        host = U30USBPreset.host
+        pairPort = U30USBPreset.pairingPort
+        controlPort = U30USBPreset.controlPort
+        pcmPort = U30USBPreset.pcmPort
+        message = "已填入 USB 地址。还没有发送任何请求。"
     }
 
     private func loadSaved() {
-        if let savedHost = defaults.string(forKey: "lanu30.host") { host = savedHost }
-        if let savedPort = defaults.string(forKey: "lanu30.port") { port = savedPort }
-        if let stored = keychain.load() {
-            secret = stored
-            keepSecret = true
+        host = defaults.string(forKey: "lanu30.host") ?? ""
+        pairPort = defaults.string(forKey: "lanu30.pair") ?? ""
+        controlPort = defaults.string(forKey: "lanu30.control") ?? ""
+        pcmPort = defaults.string(forKey: "lanu30.pcm") ?? ""
+        if let stored = keychain.load() { pairedSecret = stored }
+    }
+
+    private func remember() {
+        if keepAddress {
+            defaults.set(host, forKey: "lanu30.host")
+            defaults.set(pairPort, forKey: "lanu30.pair")
+            defaults.set(controlPort, forKey: "lanu30.control")
+            defaults.set(pcmPort, forKey: "lanu30.pcm")
         }
     }
 
-    private func query() async {
+    private func pair() async {
         busy = true
         defer { busy = false }
         snapshot = nil
-        var bytes = [UInt8](repeating: 0, count: 16)
-        guard SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes) == errSecSuccess else {
-            message = "无法生成随机数，已取消请求。"
+        guard PairingProtocol.acceptCode(code) else {
+            message = "六位码必须是设备当前窗口里的 6 个数字。"
             return
         }
-        let nonce = Base64URL.encode(bytes)
+        guard case .success(let infoURL) = PairingProtocol.endpoint(hostText: host, portText: pairPort, path: PairingProtocol.infoPath) else {
+            message = "地址必须是局域网 IPv4，配对端口由你确认。"
+            return
+        }
+        guard let response = await http.send(url: infoURL, method: "GET", body: nil), response.0 == 200 else {
+            message = "没有读到配对窗口。请先在设备 LuCI 里打开本次配对，并确认手机能访问该局域网地址。"
+            return
+        }
+        guard case .success(let window) = PairingProtocol.parseInfo(response.1) else {
+            message = "返回的不是本仓库记录的配对会话，或窗口已过期。响应正文未保存。"
+            return
+        }
+        var bytes = [UInt8](repeating: 0, count: 32)
+        guard SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes) == errSecSuccess else {
+            message = "无法生成配对密钥，已取消。"
+            return
+        }
+        guard case .success(let registration) = PairingProtocol.localRegistration(secret: bytes),
+              let serverKey = Base64URL.decode(window.serverPublicKey) else {
+            message = "本地注册数据无效，已取消。"
+            return
+        }
+        let sealed: (clientPublicKey: String, sealed: String)
+        do {
+            sealed = try PairingSeal.seal(
+                registration: registration,
+                serverPublicKey: Data(serverKey),
+                sessionID: window.sessionID,
+                code: code
+            )
+        } catch {
+            message = "配对加密失败，没有发送注册数据。"
+            return
+        }
+        guard case .success(let body) = PairingProtocol.claimBody(
+            sessionID: window.sessionID,
+            clientPublicKey: sealed.clientPublicKey,
+            sealedRegistration: sealed.sealed
+        ), case .success(let claimURL) = PairingProtocol.endpoint(hostText: host, portText: pairPort, path: PairingProtocol.claimPath),
+              let claim = await http.send(url: claimURL, method: "POST", body: body),
+              claim.0 == 200,
+              case .success(let route) = PairingProtocol.parseClaim(claim.1, secret: bytes, sessionID: window.sessionID, clientPublicKey: sealed.clientPublicKey) else {
+            message = "配对没有通过端口签名。密钥未保存。"
+            return
+        }
+        let encoded = Base64URL.encode(bytes)
+        guard keychain.save(encoded) else {
+            message = "配对签名通过，但钥匙串没有保存密钥。请重试。"
+            return
+        }
+        pairedSecret = encoded
+        controlPort = String(route.controlPort)
+        pcmPort = String(route.pcmPort)
+        remember()
+        message = "配对完成。控制端口 \(route.controlPort)，音频端口 \(route.pcmPort)。正在读取健康状态。"
+        await health(secretBytes: bytes, offset: clockOffset(window.serverTimeMilliseconds))
+    }
+
+    private func health(secretBytes: [UInt8]? = nil, offset: TimeInterval = 0) async {
+        if secretBytes == nil { busy = true }
+        defer { if secretBytes == nil { busy = false } }
+        let material: [UInt8]
+        if let secretBytes {
+            material = secretBytes
+        } else if let stored = Base64URL.decode(pairedSecret.isEmpty ? (keychain.load() ?? "") : pairedSecret) {
+            material = stored
+        } else {
+            message = "钥匙串里没有配对密钥。"
+            return
+        }
+        let encoded = Base64URL.encode(material)
+        var nonceBytes = [UInt8](repeating: 0, count: 16)
+        guard SecRandomCopyBytes(kSecRandomDefault, nonceBytes.count, &nonceBytes) == errSecSuccess else {
+            message = "无法生成随机数，已取消健康查询。"
+            return
+        }
         let prepared = HealthProtocol.prepare(
-            hostText: host, portText: port, secretText: secret,
-            timestamp: Int64(Date().timeIntervalSince1970), nonce: nonce)
-        switch prepared {
-        case .failure(let error):
-            message = describe(error)
-        case .success(let request):
-            if keepAddress {
-                defaults.set(host, forKey: "lanu30.host")
-                defaults.set(port, forKey: "lanu30.port")
-            } else {
-                defaults.removeObject(forKey: "lanu30.host")
-                defaults.removeObject(forKey: "lanu30.port")
-            }
-            if keepSecret {
-                if !keychain.save(secret) {
-                    message = "钥匙串没有保存密钥，已取消网络请求。"
-                    return
-                }
-            } else {
-                keychain.delete()
-            }
-            let result = await LocalHealthClient().read(request: request)
-            switch result {
-            case .verified(let value):
-                snapshot = value
-                message = "身份证明通过。下面只显示非敏感字段。"
-            case .httpStatus(let status):
-                message = status == 401
-                    ? "认证失败。密钥不匹配，或两端时间差超过 30 秒。响应正文未显示。"
-                    : "对端返回 HTTP \(status)。响应正文未显示。"
-            case .notHealthDocument:
-                message = "没有收到本仓库记录的 JSON 健康文档。可能是端口不通、被重定向，或该端口不是兼容网关。"
-            case .identityRejected:
-                message = "收到响应，但身份证明没有通过。不显示设备字段。"
-            case .responseTooLarge:
-                message = "响应超过 8 KB，已丢弃。"
-            }
+            hostText: host,
+            portText: controlPort,
+            secretText: encoded,
+            timestamp: Int64(Date().addingTimeInterval(offset).timeIntervalSince1970),
+            nonce: Base64URL.encode(nonceBytes)
+        )
+        guard case .success(let request) = prepared else {
+            message = "健康查询地址无效。"
+            return
+        }
+        guard let response = await http.send(url: request.url, method: "GET", body: nil, headers: request.headers) else {
+            message = "健康查询没有到达设备。"
+            return
+        }
+        let result = HealthProtocol.interpret(
+            status: response.0, body: response.1, contentType: response.2,
+            secret: request.secret, nonce: request.nonce
+        )
+        switch result {
+        case .verified(let value):
+            snapshot = value
+            message = "身份证明通过。下面只显示非敏感字段。"
+        case .httpStatus(let status):
+            message = status == 401 ? "健康查询认证失败。密钥或时间不一致。" : "健康查询返回 HTTP \(status)。"
+        case .identityRejected:
+            message = "收到响应，但身份证明没有通过。"
+        case .notHealthDocument:
+            message = "没有收到健康文档。"
+        case .responseTooLarge:
+            message = "响应超过上限，已丢弃。"
         }
     }
 
-    private func describe(_ error: HealthProtocolError) -> String {
-        switch error {
-        case .address(.notLiteralIPv4): return "请填写四段 IPv4，不要填写域名。"
-        case .address(.notLocalNetwork): return "该地址不在局域网范围内。10、172.16–31、192.168 和 169.254 以外的地址会被拒绝。"
-        case .address(.invalidPort): return "端口必须是 1 到 65535 的整数，没有预置端口。"
-        case .credential(.missing): return "请填写配对密钥。本应用没有默认口令。"
-        case .credential(.tooShort): return "密钥太短。请粘贴至少 32 字节的原始密钥或对应的 Base64。"
-        case .credential(.rejectedDefault): return "拒绝使用常见默认口令或全零密钥。"
-        case .randomUnavailable: return "随机数无效，已取消请求。"
-        }
+    private func clockOffset(_ serverMilliseconds: Double?) -> TimeInterval {
+        guard let serverMilliseconds else { return 0 }
+        return serverMilliseconds / 1_000 - Date().timeIntervalSince1970
     }
 }
