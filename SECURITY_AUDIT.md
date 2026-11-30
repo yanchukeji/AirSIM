@@ -16,12 +16,12 @@
 | 通讯录 | 姓名留在本机显示 | 不上传 | 用户授权后 | 需要权限弹窗 | `Info.plist` 的 `NSContactsUsageDescription` |
 | 照片库 | 源码检索没有 `PHPhotoLibrary` 或相册权限 | 无 | — | 否 | 检索未命中 |
 | 证书固定 | 公网 HTTPS 使用系统信任，没有固定维护者证书 | 持有被系统信任的证书的一方可以解密中继流量 | 使用中继时 | 原客户端没有 pinning | `SamsungPairingClient.swift` 第 214–216 行只说明系统信任 |
-| 明文 | 局域网 VoWLAN 控制是 HMAC 签名的 HTTP | 同一局域网 | 本地模式 | 是，仅本地网络 ATS 例外 | `Info.plist` 第 57–60 行；`VoWLANControlGateway.java` |
-| 本 fork 的局域网客户端 | 配对材料只发给用户点击的私网地址；注册 JSON 只有 `local_mode` 和本机密钥 | 用户填写的 IPv4 | 用户点击配对或健康查询 | 中继关闭，且没有中继代码路径 | `ios-lan-u30/Sources/LanU30Core/DuoLayout.swift` 的 `RelayPolicy` |
+| 明文 | 官方主应用的局域网 VoWLAN 仍是 HMAC 签名的 HTTP。本 fork 的 `ios-lan-u30` 已改为 Noise，失败时不回退明文 | 同一局域网 | 本地模式 | 主应用仍是明文；本 fork 的 LAN 客户端不是 | `Info.plist`；`LanSec.swift` |
+| 本 fork 的局域网客户端 | 配对、控制和音频都先做 Noise 握手。注册 JSON 只有 `local_mode` 和本机 32 字节密钥 | 用户填写的 IPv4 | 用户点击配对或健康查询 | 中继关闭。空 Relay 不采用客户端地址，公网中继被拒绝 | `ios-lan-u30/Sources/LanU30Core/LanSec.swift`、`DuoLayout.swift` 的 `RelayPolicy` |
 
 原客户端的通话媒体在选定中继后会经过该服务器，这是通信路径上的第三方，不是未说明的隐蔽监听。局域网模式的媒体不经过该域名。没有逐包证明线上中继会额外保存通话内容。
 
-`ios-lan-u30` 这次改为可用的局域网配对客户端：用户必须先看到并确认地址。USB 预设 `192.168.78.1` 与端口 8580/8581/8582 只在点击「填入」后出现在表单里，不会自动连接。配对使用仓库已有的 `/pair/v1/info` 与 `/pair/v1/claim`，注册体不包含中继、推送 token 或设备秘密。界面按窗口宽度分栏，对应本仓库文档里的 iPhone Duo 可变窗口，而不是按机型名分支。
+`ios-lan-u30` 是局域网配对客户端：用户必须先看到并确认地址。USB 预设 `192.168.78.1` 与端口 8580/8581/8582 只在点击「填入」后出现在表单里，不会自动连接。配对口是 Noise_XX，控制口和音频口是 Noise_NNpsk0，PSK 来自配对后的 32 字节 `vowlan_secret` 和每次连接的 salt，不是六位码。握手失败不会退回明文。注册体不包含中继、推送 token 或设备秘密。界面按窗口宽度分栏，对应本仓库文档里的 iPhone Duo 可变窗口，而不是按机型名分支。
 
 云端仍然没有 Xcode，没有签名证书，没有 IPA。
 
@@ -57,7 +57,7 @@
 | 纯本地模式可关闭 Relay | `RelayEgressGate` 与反馈上传第 1805 行的判断 | 关闭后反馈上传返回本地提示 | 中 | 已证实代码；默认是否已打开取决于用户设置，未在设备上核实 |
 | 文档中的自建 Relay IP `https://118.178.109.247` | `docs/reviews/2026-11-03-ecs-relay-deployment.md` | 只出现在回顾文档，不是 iOS 默认地址 | 中 | 已证实文档；该主机现在是否在线未验证 |
 
-新客户端只构造 `http://<私网IPv4>:<用户填写端口>/v1/health`，并拒绝跳转。见 `ios-lan-u30/Sources/LanU30Core/HealthProtocol.swift` 与 `LanU30App/HealthClient.swift`。
+新客户端先在 TCP 上完成 AirSIM-LAN1 握手，再在隧道里发送 `GET /v1/health`。地址仍然必须是私网 IPv4。见 `ios-lan-u30/Sources/LanU30Core/LanSec.swift` 与 `LanU30App/LanSecureClient.swift`。明文 URLSession 路径已从配对和健康查询中拿掉。
 
 ## 凭据、设备数据和日志
 

@@ -5,7 +5,6 @@ import sys
 
 root = Path(__file__).resolve().parents[1]
 needles = [
-    "remotepilot",
     "github.com",
     "notion.so",
     "api.github",
@@ -13,6 +12,7 @@ needles = [
     "com.eric3u",
     "AirSIMPushRelayURL",
 ]
+relay_denylist = "Sources/LanU30Core/DuoLayout.swift"
 allowed_port_mentions = {"LanU30App/ContentView.swift"}
 port_needles = ("2333", "8080", "8443")
 failures = []
@@ -23,6 +23,10 @@ for path in files:
     for needle in needles:
         if needle in text:
             failures.append(f"{relative} contains {needle}")
+    if "remotepilot" in text and relative != relay_denylist:
+        failures.append(f"{relative} names the maintainer relay outside the rejection policy")
+    if relative == relay_denylist and "remotepilot" in text and "cloud_relay_rejected" not in text:
+        failures.append(f"{relative} mentions the maintainer relay without rejecting it")
     if any(port in text for port in port_needles) and relative not in allowed_port_mentions:
         failures.append(f"{relative} mentions a stock admin port outside the warning copy")
 if failures:
